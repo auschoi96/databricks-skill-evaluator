@@ -1,0 +1,163 @@
+/* ===== Skill Eval Panel ===== */
+
+/* Semantic CSS variables for eval colors */
+:root {
+  --eval-with-skill: var(--accent);
+  --eval-without-skill: var(--text-muted);
+  --eval-winner: #22c55e;
+  --eval-loser: var(--text-muted);
+  --eval-tie: #f59e0b;
+  --eval-running: #3b82f6;
+  --eval-error: #ef4444;
+}
+
+/* -- List Item Hover -- */
+
+.skill-eval-list-item:hover {
+  border-color: var(--accent);
+  background: var(--bg-l2);
+}
+
+/* -- Streaming cursor blink -- */
+
+@keyframes skill-eval-blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0; }
+}
+
+@keyframes blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0; }
+}
+
+@keyframes spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@keyframes bg-mini-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.3; }
+}
+
+@keyframes pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.5; }
+}
+
+/* -- Live view pane scrollbar -- */
+
+.skill-eval-stream-output::-webkit-scrollbar {
+  width: 6px;
+}
+
+.skill-eval-stream-output::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.skill-eval-stream-output::-webkit-scrollbar-thumb {
+  background: var(--bg-l3);
+  border-radius: 3px;
+}
+
+/* -- Results markdown styling -- */
+
+.skill-eval-output .bg-agent-card__markdown,
+.bg-agent-card__markdown {
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.skill-eval-output .bg-agent-card__markdown pre,
+.bg-agent-card__markdown pre {
+  background: var(--bg-l1);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 10px;
+  overflow-x: auto;
+  font-size: 12px;
+}
+
+.skill-eval-output .bg-agent-card__markdown code,
+.bg-agent-card__markdown code {
+  background: var(--bg-l2);
+  padding: 1px 4px;
+  border-radius: 3px;
+  font-size: 12px;
+}
+
+.skill-eval-output .bg-agent-card__markdown table,
+.bg-agent-card__markdown table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 12px;
+}
+
+.skill-eval-output .bg-agent-card__markdown th,
+.skill-eval-output .bg-agent-card__markdown td,
+.bg-agent-card__markdown th,
+.bg-agent-card__markdown td {
+  border: 1px solid var(--border);
+  padding: 6px 10px;
+  text-align: left;
+}
+
+.skill-eval-output .bg-agent-card__markdown th,
+.bg-agent-card__markdown th {
+  background: var(--bg-l1);
+  font-weight: 600;
+}
+
+/* -- Metrics Card Hover -- */
+
+.skill-eval-metric-card:hover {
+  border-color: var(--accent);
+}
+
+/* -- Modal Textarea Focus -- */
+
+.skill-eval-modal textarea:focus {
+  border-color: var(--accent);
+}
+
+/* -- Skill Selector Item Hover -- */
+
+.skill-eval-selector-item:hover {
+  background: var(--bg-l3);
+}
+
+/* -- Status Dot Pulse -- */
+
+.skill-eval-status-dot--pulse {
+  animation: bg-mini-pulse 1.5s ease-in-out infinite;
+}
+
+/* -- SkillCard Eval Button -- */
+
+.skill-card__eval-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  font-size: 11px;
+  font-weight: 500;
+  font-family: inherit;
+  color: var(--text-muted);
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  cursor: pointer;
+  transition: color 100ms ease-out, border-color 100ms ease-out, background 100ms ease-out;
+}
+
+.skill-card__eval-btn:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+
+/* -- Sidebar Mini-Card: baseline-won (red) status dot -- */
+
+.eval-mini__status--lost {
+  background: var(--error);
+}

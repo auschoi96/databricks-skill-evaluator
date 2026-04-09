@@ -1,3 +1,4 @@
+node_modules/
 __pycache__/
 *.pyc
 *.pyo
@@ -23,9 +24,6 @@ venv/
 
 # Generated artifacts
 .databricks-resources.json
-
-# External / vendored repos (local only)
-skillforge-main/
 
 # Standard directories (user content, not tracked)
 skills/*
