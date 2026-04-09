@@ -120,6 +120,18 @@ class OutputEvalLevel(EvalLevel):
                 )
                 feedbacks.extend(asset_feedbacks)
 
+                # ── Phase 4a+: Auto-detect assets via 4-layer interceptor ──
+                try:
+                    from ..asset_interceptor import detect_assets, assets_to_feedbacks
+                    detected = detect_assets(with_result.trace_metrics)
+                    if detected:
+                        auto_feedbacks = assets_to_feedbacks(detected, case_id)
+                        feedbacks.extend(auto_feedbacks)
+                        asset_feedbacks.extend(auto_feedbacks)
+                        logger.debug(f"Auto-detected {len(detected)} assets for {case_id}")
+                except Exception as e:
+                    logger.debug(f"Asset auto-detection skipped: {e}")
+
                 # ── Phase 4b: Live asset verification (Databricks SDK) ──
                 live_feedbacks = self._verify_live_assets(
                     case_id, with_result, expectations, config,
@@ -146,6 +158,13 @@ class OutputEvalLevel(EvalLevel):
 
                 all_scores.append(task_score)
 
+                # Collect auto-detected asset info for reporting
+                detected_asset_info = []
+                try:
+                    detected_asset_info = [a.to_dict() for a in detected] if detected else []
+                except NameError:
+                    pass
+
                 task_results.append({
                     "task_id": case_id,
                     "prompt": prompt,
@@ -156,6 +175,7 @@ class OutputEvalLevel(EvalLevel):
                     "source_of_truth": sot_pass_rate,
                     "final_score": task_score,
                     "mlflow_trace_id": with_result.mlflow_trace_id,
+                    "detected_assets": detected_asset_info,
                 })
 
             except Exception as e:

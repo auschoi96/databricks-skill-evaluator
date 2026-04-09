@@ -465,6 +465,319 @@ def run_optimization(
 
 
 # ---------------------------------------------------------------------------
+# Tool 11: Compare Versions
+# ---------------------------------------------------------------------------
+
+@mcp.tool()
+async def compare_versions(
+    skill_dir: str,
+    baseline_version_label: Optional[str] = None,
+    baseline_run_id: Optional[str] = None,
+    levels: str = "unit,static,output",
+    mcp_json_path: Optional[str] = None,
+    agent_model: Optional[str] = None,
+    agent_timeout: int = 0,
+    judge_model: Optional[str] = None,
+    experiment: Optional[str] = None,
+) -> str:
+    """Run evaluation suite on current skill and compare against a tagged baseline.
+
+    Executes the full evaluation pipeline, then compares results against a
+    previously tagged version. If no baseline is specified and none exists,
+    Level 5 still runs its built-in WITH vs WITHOUT skill comparison.
+
+    Use `tag_version` to tag an evaluation run first, then reference it here.
+
+    Args:
+        skill_dir: Absolute path to the skill directory
+        baseline_version_label: Version label to compare against (e.g., "v1.0", "production")
+        baseline_run_id: Explicit MLflow run ID to compare against (overrides label)
+        levels: Comma-separated levels to run: unit,integration,static,thinking,output,all
+        mcp_json_path: Path to .mcp.json for MCP tools
+        agent_model: Claude model override for agent execution
+        agent_timeout: Timeout in seconds per agent run (default: 300)
+        judge_model: LLM model for judge evaluations
+        experiment: MLflow experiment path override
+    """
+    try:
+        from .auth import load_config, WorkspaceConfig
+        from .mcp_resolver import MCPConfig
+        from .orchestrator import EvaluationSuiteConfig, run_evaluation_suite
+        from .skill_discovery import SkillDescriptor
+        from .test_instructions import SkillTestInstructions
+
+        skill_path = Path(skill_dir).resolve()
+        skill = SkillDescriptor.from_directory(skill_path)
+        test_instructions = SkillTestInstructions.from_skill_dir(skill_path)
+
+        ws_config = load_config()
+        if not ws_config:
+            ws_config = WorkspaceConfig(
+                profile="DEFAULT", host="", catalog="main", schema="default",
+            )
+        if experiment:
+            ws_config.experiment_path = experiment
+
+        mcp_config = None
+        if mcp_json_path:
+            mcp_config = MCPConfig.from_mcp_json(Path(mcp_json_path))
+        else:
+            mcp_config = MCPConfig.auto_discover(skill_path)
+        if mcp_config:
+            mcp_config.resolve_available_tools()
+
+        level_list = [l.strip() for l in levels.split(",")]
+
+        suite_config = EvaluationSuiteConfig(
+            workspace=ws_config,
+            skill=skill,
+            test_instructions=test_instructions,
+            mcp_config=mcp_config,
+            levels=level_list,
+            agent_model=agent_model,
+            agent_timeout=agent_timeout,
+            judge_model=judge_model,
+            compare_baseline_run_id=baseline_run_id,
+            baseline_version_label=baseline_version_label,
+        )
+
+        import asyncio
+        result = await asyncio.to_thread(run_evaluation_suite, suite_config)
+
+        response = result.to_dict()
+        response["comparison_summary"] = (
+            result.comparison.to_dict() if result.comparison else
+            {"note": "No baseline found — L5 WITH/WITHOUT comparison used instead"}
+        )
+        return _safe_json(response)
+
+    except Exception as e:
+        return _safe_json({"error": str(e), "error_type": type(e).__name__})
+
+
+# ---------------------------------------------------------------------------
+# Tool 12: Tag Version
+# ---------------------------------------------------------------------------
+
+@mcp.tool()
+def tag_version(
+    skill_dir: str,
+    version_label: str,
+    mlflow_run_id: str,
+) -> str:
+    """Tag an MLflow evaluation run as a named version for future comparison.
+
+    After running an evaluation, use this to mark the run as a baseline
+    (e.g., "v1.0", "production", "before-refactor"). Then use
+    `compare_versions` with `baseline_version_label` to compare future
+    evaluations against this tagged version.
+
+    Args:
+        skill_dir: Absolute path to the skill directory
+        version_label: Human-readable version label (e.g., "v1.0", "production")
+        mlflow_run_id: MLflow run ID from a previous evaluation
+    """
+    try:
+        from .skill_discovery import SkillDescriptor
+        from .version_tracker import tag_version as _tag, compute_content_hash
+
+        skill = SkillDescriptor.from_directory(Path(skill_dir))
+        content_hash = compute_content_hash(Path(skill_dir))
+
+        result = _tag(
+            skill_name=skill.name,
+            version_label=version_label,
+            mlflow_run_id=mlflow_run_id,
+            content_hash=content_hash,
+        )
+        return _safe_json(result)
+
+    except Exception as e:
+        return _safe_json({"error": str(e), "error_type": type(e).__name__})
+
+
+# ---------------------------------------------------------------------------
+# Tool 13: List Versions
+# ---------------------------------------------------------------------------
+
+@mcp.tool()
+def list_versions(skill_dir: str) -> str:
+    """List all tagged versions for a skill with their scores and run IDs.
+
+    Shows all versions that have been explicitly tagged via `tag_version`,
+    ordered by most recent first. Use this to find a baseline version label
+    for `compare_versions`.
+
+    Args:
+        skill_dir: Absolute path to the skill directory
+    """
+    try:
+        from .auth import load_config
+        from .skill_discovery import SkillDescriptor
+        from .version_tracker import list_versions as _list
+
+        skill = SkillDescriptor.from_directory(Path(skill_dir))
+
+        ws_config = load_config()
+        profile = ws_config.profile if ws_config else "DEFAULT"
+        experiment_path = ws_config.experiment_path if ws_config else "/Shared/skill-evals"
+
+        versions = _list(
+            skill_name=skill.name,
+            experiment_path=experiment_path,
+            profile=profile,
+        )
+
+        return _safe_json({
+            "skill_name": skill.name,
+            "versions": versions,
+            "total": len(versions),
+        })
+
+    except Exception as e:
+        return _safe_json({"error": str(e), "error_type": type(e).__name__})
+
+
+# ---------------------------------------------------------------------------
+# Tool 14: Batch Evaluation
+# ---------------------------------------------------------------------------
+
+@mcp.tool()
+async def run_batch_evaluation(
+    skill_dir: str,
+    prompts: str,
+    levels: str = "unit,static,output",
+    mcp_json_path: Optional[str] = None,
+    agent_model: Optional[str] = None,
+    agent_timeout: int = 0,
+    judge_model: Optional[str] = None,
+    experiment: Optional[str] = None,
+) -> str:
+    """Run evaluation suite across multiple prompts for statistical significance.
+
+    Executes the full evaluation pipeline for each prompt independently,
+    then computes aggregate metrics:
+    - pass@k: fraction of runs where the skill passes (composite >= 0.5)
+    - pass^k: 1.0 only if ALL runs pass (measures consistency)
+    - Per-level mean, min, max, stddev
+
+    Research recommends 40-50+ inputs for statistical significance, but
+    even 5-10 inputs give useful signal about reliability.
+
+    Args:
+        skill_dir: Absolute path to the skill directory
+        prompts: JSON array of prompt strings, e.g., '["Create a pipeline", "Query the catalog"]'
+        levels: Comma-separated levels to run per prompt
+        mcp_json_path: Path to .mcp.json for MCP tools
+        agent_model: Claude model override for agent execution
+        agent_timeout: Timeout in seconds per agent run
+        judge_model: LLM model for judge evaluations
+        experiment: MLflow experiment path override
+    """
+    try:
+        from .auth import load_config, WorkspaceConfig
+        from .mcp_resolver import MCPConfig
+        from .orchestrator import EvaluationSuiteConfig, run_batch_evaluation as _run_batch
+        from .skill_discovery import SkillDescriptor
+        from .test_instructions import SkillTestInstructions
+
+        prompt_list = json.loads(prompts)
+        if not isinstance(prompt_list, list):
+            return _safe_json({"error": "prompts must be a JSON array of strings"})
+
+        skill_path = Path(skill_dir).resolve()
+        skill = SkillDescriptor.from_directory(skill_path)
+        test_instructions = SkillTestInstructions.from_skill_dir(skill_path)
+
+        ws_config = load_config()
+        if not ws_config:
+            ws_config = WorkspaceConfig(
+                profile="DEFAULT", host="", catalog="main", schema="default",
+            )
+        if experiment:
+            ws_config.experiment_path = experiment
+
+        mcp_config = None
+        if mcp_json_path:
+            mcp_config = MCPConfig.from_mcp_json(Path(mcp_json_path))
+        else:
+            mcp_config = MCPConfig.auto_discover(skill_path)
+        if mcp_config:
+            mcp_config.resolve_available_tools()
+
+        level_list = [l.strip() for l in levels.split(",")]
+
+        suite_config = EvaluationSuiteConfig(
+            workspace=ws_config,
+            skill=skill,
+            test_instructions=test_instructions,
+            mcp_config=mcp_config,
+            levels=level_list,
+            agent_model=agent_model,
+            agent_timeout=agent_timeout,
+            judge_model=judge_model,
+        )
+
+        import asyncio
+        result = await asyncio.to_thread(_run_batch, suite_config, prompt_list)
+        return _safe_json(result.to_dict())
+
+    except Exception as e:
+        return _safe_json({"error": str(e), "error_type": type(e).__name__})
+
+
+# ---------------------------------------------------------------------------
+# Tool 15: Record Ground Truth
+# ---------------------------------------------------------------------------
+
+@mcp.tool()
+def record_ground_truth(
+    skill_dir: str,
+    mlflow_run_id: str,
+) -> str:
+    """Auto-generate ground_truth.yaml entries from a previous evaluation run.
+
+    Reads an MLflow evaluation run's artifacts, extracts the agent prompts,
+    detected assets, and output patterns, and generates test cases that can
+    be used for future evaluations. Merges with existing ground_truth.yaml
+    (skipping duplicate IDs).
+
+    Use this after a successful evaluation to bootstrap your test suite
+    instead of writing ground_truth.yaml by hand.
+
+    Args:
+        skill_dir: Absolute path to the skill directory
+        mlflow_run_id: MLflow run ID from a previous evaluation to record from
+    """
+    try:
+        from .auth import load_config
+        from .ground_truth_recorder import record_from_mlflow_run, save_ground_truth
+
+        ws_config = load_config()
+        profile = ws_config.profile if ws_config else "DEFAULT"
+
+        records = record_from_mlflow_run(mlflow_run_id, profile=profile)
+        if not records:
+            return _safe_json({
+                "status": "no_records",
+                "message": f"No extractable test cases found in run {mlflow_run_id}. "
+                           "Ensure the run includes Level 5 (output eval) results.",
+            })
+
+        gt_path = save_ground_truth(Path(skill_dir), records, merge=True)
+
+        return _safe_json({
+            "status": "recorded",
+            "records_added": len(records),
+            "ground_truth_path": str(gt_path),
+            "record_ids": [r.id for r in records],
+        })
+
+    except Exception as e:
+        return _safe_json({"error": str(e), "error_type": type(e).__name__})
+
+
+# ---------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------
 

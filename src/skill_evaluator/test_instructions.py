@@ -146,7 +146,20 @@ def init_eval_config(skill_dir: Path, skill_name: str) -> Path:
     # ground_truth.yaml template
     gt_path = eval_dir / "ground_truth.yaml"
     if not gt_path.exists():
-        gt_content = f"""metadata:
+        gt_content = f"""# ground_truth.yaml - Test cases for evaluating your skill
+#
+# Which expectation type should I use?
+#
+#   "Must contain this exact text"     -> expected_facts (free, deterministic)
+#   "Must call this tool"              -> trace_expectations.required_tools (free, deterministic)
+#   "Must match this regex N times"    -> expected_patterns (free, deterministic)
+#   "Must do X correctly" (semantic)   -> assertions (LLM judge, ~$0.01/check)
+#   "Should follow this practice"      -> guidelines (LLM judge, tagged for diagnostics)
+#
+# Start with free checks. Add LLM checks only for things that need semantic understanding.
+# Don't express the same expectation in multiple ways - pick the cheapest one that works.
+
+metadata:
   skill_name: {skill_name}
   version: 0.1.0
 
@@ -154,53 +167,48 @@ test_cases:
   - id: {skill_name}_001
     inputs:
       prompt: "TODO: Add a test prompt here"
-    outputs:
-      response: "TODO: Add expected response"
     expectations:
       expected_facts:
-        - "TODO: Add expected facts"
-      expected_patterns:
-        - pattern: "TODO"
-          min_count: 1
-          description: "TODO: Describe what this pattern checks"
+        - "TODO: key value that must appear verbatim in the response"
       assertions:
-        - "TODO: Add freeform assertions"
-      guidelines:
-        - "TODO: Add quality guidelines"
+        - "TODO: semantic check the LLM judge evaluates"
       trace_expectations:
-        required_tools: []
-        banned_tools: []
-        tool_limits: {{}}
-      asset_verification:
-        expected_tool_params: {{}}
-          # TODO: Add expected tool parameters, e.g.:
-          # mcp__databricks__create_or_update_genie:
-          #   display_name: "My Space"
-          #   table_identifiers: ["catalog.schema.table"]
-        assertions:
-          - "TODO: Add freeform asset assertions"
-        verify_live:
-          []
-          # TODO: Add live verification checks, e.g.:
-          # - resource_type: genie_space
-          #   extract_id_from: mcp__databricks__create_or_update_genie
-          #   id_field: space_id
-          #   checks:
-          #     - field: display_name
-          #       operator: contains
-          #       value: "My Space"
-          #     - field: table_identifiers
-          #       operator: length_gte
-          #       value: 1
-      source_of_truth:
-        file: ""
-          # TODO: Add filename from eval/source_of_truth/, e.g.:
-          # file: expected_output.json
-        mandatory_facts:
-          - "TODO: Add mandatory facts to verify in output"
+        required_tools:
+          - "TODO: mcp__server__tool_name"
     metadata:
       category: happy_path
-      difficulty: easy
+
+  # ── Advanced Expectations Reference (uncomment what you need) ──────
+  #
+  # expected_patterns:               # Regex match (free, deterministic)
+  #   - pattern: "CREATE TABLE"
+  #     min_count: 1
+  #     description: "Must contain a CREATE TABLE statement"
+  #
+  # guidelines:                      # Quality guidance (LLM judge, separate from assertions in diagnostics)
+  #   - "The agent should prefer MCP tools over REST calls"
+  #
+  # trace_expectations:              # Additional trace fields beyond required_tools
+  #   banned_tools: []
+  #   tool_limits:
+  #     Bash: 5
+  #   token_budget:
+  #     max_total: 100000
+  #   tool_sequence: [tool_a, tool_b]
+  #   expected_files: ["output.json"]
+  #
+  # asset_verification:              # L5 only - verify created resources
+  #   expected_tool_params:
+  #     mcp__server__create_tool:
+  #       display_name: "My Resource"
+  #   assertions:
+  #     - "Created resource has correct schema"
+  #   verify_live: []
+  #
+  # source_of_truth:                 # L5 only - compare against expected output
+  #   file: expected_output.json     # Must exist in eval/source_of_truth/
+  #   mandatory_facts:
+  #     - "fact that must appear"
 """
         gt_path.write_text(gt_content)
 
@@ -212,39 +220,19 @@ tool_modules: []
 description: "Evaluation config for {skill_name}"
 
 # Test directory — where L1/L2 look for pytest tests.
-# Default: eval/tests/ (relative to skill dir). Set to an absolute path
-# or relative path to use tests from another location.
+# Default: eval/tests/ (relative to skill dir).
 # test_dir: /absolute/path/to/tests
-# test_dir: ../../../.test/tests
 
 scorers:
-  enabled:
-    - python_syntax
-    - sql_syntax
-    - pattern_adherence
-    - expected_facts_present
   default_guidelines:
     - "Response must address user's request completely"
     - "Code must follow documented best practices"
-  trace_expectations:
-    tool_limits:
-      Bash: 10
-      Read: 20
-    token_budget:
-      max_total: 100000
-    required_tools: []
-    banned_tools: []
 
 # MCP end-to-end probes — L3 invokes these tools against real Databricks.
-# Uncomment and customize to verify MCP tools work at runtime.
 # mcp_e2e_probes:
 #   - tool: execute_sql
 #     params: {{ sql_query: "SELECT 1" }}
 #     expect_success: true
-
-quality_gates:
-  syntax_valid: 1.0
-  pattern_adherence: 0.9
 """
         manifest_path.write_text(manifest_content)
 

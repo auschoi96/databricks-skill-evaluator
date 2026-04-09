@@ -38,6 +38,7 @@ class EvaluationSuiteConfig:
     parallel_agents: int = 2
     suggest_improvements: bool = False
     compare_baseline_run_id: Optional[str] = None
+    baseline_version_label: Optional[str] = None
 
 
 @dataclass
@@ -50,9 +51,10 @@ class EvaluationSuiteResult:
     mlflow_run_id: Optional[str] = None
     suggestions: list[str] = field(default_factory=list)
     duration_seconds: float = 0.0
+    comparison: Optional[Any] = None  # ComparisonResult when baseline comparison is run
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        d = {
             "skill_name": self.skill_name,
             "composite_score": self.composite_score,
             "duration_seconds": self.duration_seconds,
@@ -63,6 +65,9 @@ class EvaluationSuiteResult:
             },
             "suggestions": self.suggestions,
         }
+        if self.comparison is not None:
+            d["comparison"] = self.comparison.to_dict()
+        return d
 
 
 # Level registry — maps name to class
@@ -194,11 +199,132 @@ def run_evaluation_suite(config: EvaluationSuiteConfig) -> EvaluationSuiteResult
     # Save results so subsequent partial runs can merge them
     _save_results(config, result)
 
+    # Tag content hash on the MLflow run for version tracking
+    _tag_content_hash(config, result)
+
+    # Compare against baseline if requested
+    comparison = _compare_with_baseline(config, result)
+    if comparison:
+        result.comparison = comparison
+
     logger.info(f"\n{'='*60}")
     logger.info(f"EVALUATION COMPLETE")
     logger.info(f"  Composite score: {result.composite_score:.2f}")
     logger.info(f"  Duration: {result.duration_seconds:.1f}s")
     logger.info(f"  MLflow run: {result.mlflow_run_id}")
+    if comparison:
+        logger.info(f"  Comparison: {comparison.classification} (delta: {comparison.composite_delta:+.2%})")
+        logger.info(f"  Regressions: {len(comparison.regressions)} | Improvements: {len(comparison.improvements)}")
+    logger.info(f"{'='*60}")
+
+    return result
+
+
+@dataclass
+class BatchEvaluationResult:
+    """Result from running batch evaluation across multiple prompts."""
+
+    skill_name: str
+    suite_results: list[EvaluationSuiteResult] = field(default_factory=list)
+    aggregate_scores: dict[str, float] = field(default_factory=dict)
+    pass_at_k: float = 0.0    # Success rate: fraction with composite >= 0.5
+    pass_pow_k: float = 0.0   # Consistency: 1.0 if ALL pass, else 0.0
+    per_level_stats: dict[str, dict[str, float]] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "skill_name": self.skill_name,
+            "num_runs": len(self.suite_results),
+            "pass_at_k": self.pass_at_k,
+            "pass_pow_k": self.pass_pow_k,
+            "aggregate_scores": self.aggregate_scores,
+            "per_level_stats": self.per_level_stats,
+            "runs": [r.to_dict() for r in self.suite_results],
+        }
+
+
+def run_batch_evaluation(
+    config: EvaluationSuiteConfig,
+    prompts: list[str],
+) -> BatchEvaluationResult:
+    """Run evaluation suite across multiple prompts for statistical significance.
+
+    Runs the full evaluation pipeline for each prompt, then computes
+    aggregate metrics including pass@k (success likelihood) and pass^k
+    (consistency across all trials).
+
+    Args:
+        config: Base evaluation config (ground_truth is overridden per prompt).
+        prompts: List of prompts to evaluate.
+
+    Returns:
+        BatchEvaluationResult with aggregate scores and per-run details.
+    """
+    import copy
+    from .core.dataset import EvalRecord
+
+    result = BatchEvaluationResult(skill_name=config.skill.name)
+
+    for i, prompt in enumerate(prompts):
+        logger.info(f"\n{'='*60}")
+        logger.info(f"BATCH RUN {i+1}/{len(prompts)}")
+        logger.info(f"{'='*60}")
+
+        # Override ground truth with the single prompt
+        batch_config = copy.copy(config)
+        batch_instructions = copy.copy(config.test_instructions)
+        batch_instructions.ground_truth = [
+            EvalRecord(
+                id=f"batch-{i+1}",
+                inputs={"prompt": prompt},
+            )
+        ]
+        batch_config.test_instructions = batch_instructions
+
+        suite_result = run_evaluation_suite(batch_config)
+        result.suite_results.append(suite_result)
+
+    # Compute aggregate metrics
+    if result.suite_results:
+        composites = [r.composite_score for r in result.suite_results]
+        n = len(composites)
+
+        result.aggregate_scores = {
+            "mean": sum(composites) / n,
+            "min": min(composites),
+            "max": max(composites),
+            "stddev": (sum((c - sum(composites)/n)**2 for c in composites) / n) ** 0.5,
+        }
+
+        # pass@k: fraction of runs where composite >= 0.5
+        passing = sum(1 for c in composites if c >= 0.5)
+        result.pass_at_k = passing / n
+
+        # pass^k: 1.0 only if ALL runs pass
+        result.pass_pow_k = 1.0 if passing == n else 0.0
+
+        # Per-level statistics
+        level_scores: dict[str, list[float]] = {}
+        for sr in result.suite_results:
+            for level_name, lr in sr.level_results.items():
+                level_scores.setdefault(level_name, []).append(lr.score)
+
+        for level_name, scores in level_scores.items():
+            n_l = len(scores)
+            mean = sum(scores) / n_l
+            result.per_level_stats[level_name] = {
+                "mean": mean,
+                "min": min(scores),
+                "max": max(scores),
+                "stddev": (sum((s - mean)**2 for s in scores) / n_l) ** 0.5,
+                "pass_rate": sum(1 for s in scores if s >= 0.5) / n_l,
+            }
+
+    logger.info(f"\n{'='*60}")
+    logger.info(f"BATCH COMPLETE: {len(prompts)} runs")
+    logger.info(f"  pass@k: {result.pass_at_k:.0%}")
+    logger.info(f"  pass^k: {result.pass_pow_k:.0%}")
+    logger.info(f"  Mean composite: {result.aggregate_scores.get('mean', 0):.0%}")
     logger.info(f"{'='*60}")
 
     return result
@@ -394,6 +520,68 @@ def _save_results(config: EvaluationSuiteConfig, result: EvaluationSuiteResult) 
         logger.info(f"Evaluation results saved to {results_path}")
     except Exception as e:
         logger.debug(f"Could not save results: {e}")
+
+
+def _tag_content_hash(config: EvaluationSuiteConfig, result: EvaluationSuiteResult) -> None:
+    """Tag the MLflow run with the skill's content hash for version tracking."""
+    if not result.mlflow_run_id:
+        return
+    try:
+        import mlflow
+        from .version_tracker import compute_content_hash, TAG_VERSION_HASH
+
+        content_hash = compute_content_hash(config.skill.path)
+        mlflow.set_tag(TAG_VERSION_HASH, content_hash)
+        logger.debug(f"Tagged run with content hash: {content_hash}")
+    except Exception as e:
+        logger.debug(f"Content hash tagging failed: {e}")
+
+
+def _compare_with_baseline(config: EvaluationSuiteConfig, result: EvaluationSuiteResult):
+    """Compare evaluation results against a tagged baseline version.
+
+    Resolution order:
+    1. Explicit run ID via config.compare_baseline_run_id
+    2. Version label via config.baseline_version_label (resolved through MLflow)
+    3. No comparison if neither is provided (L5 WITH/WITHOUT handles the no-baseline case)
+    """
+    baseline_run_id = config.compare_baseline_run_id
+    baseline_label = config.baseline_version_label or ""
+
+    # Resolve version label to run ID if needed
+    if not baseline_run_id and baseline_label:
+        from .version_tracker import get_tagged_version
+        baseline_run_id = get_tagged_version(
+            skill_name=config.skill.name,
+            version_label=baseline_label,
+            experiment_path=config.workspace.experiment_path,
+            profile=config.workspace.profile,
+        )
+        if not baseline_run_id:
+            logger.info(
+                f"No baseline found for version '{baseline_label}' — "
+                f"skipping comparison (L5 WITH/WITHOUT still applies)"
+            )
+            return None
+
+    if not baseline_run_id or not result.mlflow_run_id:
+        return None
+
+    try:
+        from .comparison import compare_with_baseline, log_comparison_to_mlflow
+
+        logger.info(f"Comparing against baseline run: {baseline_run_id}")
+        comparison = compare_with_baseline(
+            current_run_id=result.mlflow_run_id,
+            baseline_run_id=baseline_run_id,
+            baseline_version_label=baseline_label,
+            profile=config.workspace.profile,
+        )
+        log_comparison_to_mlflow(comparison)
+        return comparison
+    except Exception as e:
+        logger.warning(f"Baseline comparison failed: {e}")
+        return None
 
 
 def _generate_report(config: EvaluationSuiteConfig, result: EvaluationSuiteResult) -> None:

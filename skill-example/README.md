@@ -93,14 +93,20 @@ The skill teaches Claude **how** to use tools. The MCP server **provides** those
 
 ## Test Case Anatomy
 
-Each test case in `ground_truth.yaml` can use these expectation types:
+Each test case in `ground_truth.yaml` can use these expectation types (ordered by cost):
 
-| Field | Type | Cost | Purpose |
-|-------|------|------|---------|
-| `expected_facts` | Substring match | Free | Values that must appear verbatim in the response |
-| `expected_patterns` | Regex match | Free | Patterns (like tool names) that must appear |
-| `assertions` | LLM judge | ~1 LLM call | Semantic checks ("the agent actually called the tool") |
-| `guidelines` | LLM judge | ~1 LLM call | Quality guidance ("should use MCP tools, not REST") |
-| `trace_expectations` | Trace analysis | Free | Tool usage requirements from execution traces |
+| Field | Cost | When to use |
+|-------|------|-------------|
+| `expected_facts` | Free | A specific string must appear verbatim (table names, IDs, keywords) |
+| `trace_expectations` | Free | A tool must/must-not be called, or call counts need limits |
+| `expected_patterns` | Free | Need regex matching with min/max counts (structured output format) |
+| `assertions` | ~$0.01 | Semantic correctness that can't be checked with substring or regex |
+| `guidelines` | ~$0.01 | Behavioral quality guidance, tagged separately in optimization diagnostics |
 
-Start with `expected_facts` and `expected_patterns` (free), then add `assertions` for things that need semantic understanding. See `eval/ground_truth.yaml` in this folder for annotated examples of each type.
+Start with free checks (`expected_facts`, `trace_expectations`), then add `assertions` only for things that need semantic understanding. See `eval/ground_truth.yaml` in this folder for annotated examples.
+
+### Common Mistakes
+
+- **Expressing the same check multiple ways.** If you want to verify a tool was called, use `trace_expectations.required_tools` — don't also add an assertion, a pattern, and a guideline for the same thing.
+- **Using assertions for things `expected_facts` can handle.** If a specific string must appear verbatim, `expected_facts` is free and deterministic. Assertions cost an LLM call.
+- **Confusing assertions and guidelines.** Both use the LLM judge. The difference: assertions are pass/fail checks ("the agent called the tool with correct params"). Guidelines are quality signals ("the agent should prefer MCP tools over REST"). The distinction matters for optimization diagnostics — GEPA classifies them differently.

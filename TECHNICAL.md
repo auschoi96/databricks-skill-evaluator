@@ -15,10 +15,14 @@ For setup and usage, see [README.md](README.md). For a hands-on walkthrough, see
 - [Level 3: Static Eval](#level-3-static-eval)
 - [Level 4: Thinking Eval](#level-4-thinking-eval)
 - [Level 5: Output Eval](#level-5-output-eval)
+- [Version Comparison](#version-comparison)
+- [Asset Detection (4-Layer Interceptor)](#asset-detection-4-layer-interceptor)
+- [Batch Evaluation](#batch-evaluation)
 - [Semantic Grading Pipeline](#semantic-grading-pipeline)
 - [Scoring Formulas](#scoring-formulas)
 - [Agent MCP Configuration](#agent-mcp-configuration-l2-l4-l5)
 - [MLflow Integration](#mlflow-integration)
+- [SkillForge GUI Integration](#skillforge-gui-integration)
 - [GEPA Optimization](#gepa-optimization)
 - [Data Formats](#data-formats)
 
@@ -614,6 +618,79 @@ If the full semantic grader isn't available (import error), L5 falls back to sim
 
 ---
 
+## Version Comparison
+
+The evaluator supports explicit version tagging and comparison via MLflow.
+
+### How it works
+
+1. **Tag**: After an evaluation, tag the MLflow run with a label: `dse tag my-skill --label v1.0 --run-id <id>`
+2. **Compare**: Run a new evaluation against the baseline: `dse compare my-skill --baseline v1.0`
+3. **Classification**: The comparison computes per-level score deltas and classifies the result:
+   - **IMPROVED**: composite delta > +5%
+   - **REGRESSED**: composite delta < -5%
+   - **UNCHANGED**: within +/-5%
+
+### Implementation
+
+- `version_tracker.py` — stores version labels as MLflow run tags (`skill_version_label`, `skill_version_hash`)
+- `comparison.py` — fetches both runs from MLflow, computes deltas, detects regressions/improvements
+- Orchestrator calls `_compare_with_baseline()` after the evaluation suite completes
+- Comparison results are logged as MLflow metrics (`comparison/composite_delta`, `comparison/num_regressions`)
+- When no tagged baseline exists, L5's built-in WITH vs WITHOUT comparison handles the no-baseline case
+
+### MCP tools
+
+- `compare_versions` — runs full eval + comparison in one call
+- `tag_version` — tags an MLflow run
+- `list_versions` — lists all tagged versions for a skill
+
+---
+
+## Asset Detection (4-Layer Interceptor)
+
+The `asset_interceptor.py` module automatically detects Databricks assets created during agent execution, without requiring pre-defined expectations in `ground_truth.yaml`.
+
+### Detection layers (highest confidence first)
+
+| Layer | Source | Confidence | Examples |
+|-------|--------|------------|----------|
+| 1 | MCP tool calls | High | `mcp__databricks__create_pipeline` → pipeline |
+| 2 | CLI commands in Bash | Medium | `databricks pipelines create` → pipeline |
+| 3 | SQL DDL statements | Medium | `CREATE TABLE catalog.schema.table` → table |
+| 4 | File patterns | Low | `my-pipeline.pipeline.yml` → pipeline |
+
+### Deduplication
+
+If the same `type:id` is detected by multiple layers, the highest-confidence (lowest layer number) detection wins.
+
+### Integration with L5
+
+The interceptor runs automatically between Phase 4a (trace-based verification) and Phase 4b (live SDK verification) in `output_eval.py`. Detected assets generate "pass" feedbacks and are included in the task results metadata.
+
+---
+
+## Batch Evaluation
+
+Run the evaluation suite across multiple prompts for statistical significance.
+
+### Metrics
+
+- **pass@k**: Fraction of runs where composite score >= 0.5 (success rate)
+- **pass^k**: 1.0 only if ALL runs pass (consistency — measures reliability)
+- **Per-level stats**: Mean, min, max, stddev for each level across all runs
+
+### Usage
+
+```bash
+# Via MCP tool (Claude orchestrates)
+run_batch_evaluation(skill_dir, prompts=["prompt1", "prompt2", ...], levels="unit,static,output")
+```
+
+Research recommends 40-50+ inputs for statistical significance, but even 5-10 give useful signal.
+
+---
+
 ## Semantic Grading Pipeline
 
 **File**: `grading/semantic_grader.py` (747 lines)
@@ -789,6 +866,41 @@ Experiment: /Users/you@databricks.com/GenAI/skill-evals
       evaluation/dse_evaluation.json
       reports/report.html
 ```
+
+---
+
+## SkillForge GUI Integration
+
+SkillForge (`skillforge-main/`) is an Electron desktop app that provides a visual interface. It bridges to the Python evaluator by spawning `claude -p` with the evaluator's MCP server configured.
+
+### Architecture
+
+```
+SkillForge GUI → IPC → WorkflowEngine
+  → eval_suite step type:
+    → EvaluatorMCPConfig generates .mcp.json with skill-evaluator server
+    → Spawns: claude -p --mcp-config evaluator.mcp.json --append-system-prompt SKILL.md
+    → Claude orchestrates evaluation via MCP tools
+    → Stream-json parsed → EVAL_LEVEL_PROGRESS events
+    → Results cached in SQLite via MLflowCache
+  → claude_prompt step type (non-eval workflows):
+    → Spawns: claude -p with skill injection + session chaining
+    → AssetInterceptor detects assets in real-time
+```
+
+### Storage
+
+- **MLflow** (source of truth) — all evaluation metrics, traces, feedbacks
+- **SQLite** (GUI cache) — workflows, steps, assets, comparisons, versions
+- **MLflowCache.ts** translates eval results from stream output into SQLite on completion
+
+### Complementary features
+
+The Python evaluator's L3 (10-dimension document quality) and SkillForge's 4 judge perspectives (Data Engineer, Security, Cost, Best Practices) evaluate different things — L3 scores the SKILL.md document, judges score the skill's output quality from domain perspectives. Both run and both results are displayed.
+
+### Scoring precedence
+
+When an `eval_suite` step exists, its composite score takes precedence over SkillForge's heuristic scoring (asset count, completion rate). The heuristic is only used for non-eval `claude_prompt` workflows.
 
 ---
 

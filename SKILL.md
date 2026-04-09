@@ -48,6 +48,9 @@ This installs `databricks-tools-core` and `databricks-mcp-server` (must be clone
 | "Run unit tests" / "Run L1" | Phase 0 then run L1 only |
 | "Run integration tests" / "Run L2" | Phase 0 then run L2 only |
 | "Optimize my skill" / "Improve my SKILL.md" | Phase 4 refinement loop |
+| "Compare against v1.0" / "Did my skill improve?" | Phase 0 then Phase 5 (version comparison) |
+| "Tag this as v1.0" / "Save this version" | Tag version (Phase 5) |
+| "Show my versions" / "List versions" | List versions (Phase 5) |
 
 Always ask the user what skill they want to evaluate if it is not immediately clear. 
 
@@ -271,12 +274,83 @@ Add `--experiment /Shared/skill-evals` to log to MLflow. Add `--compare-baseline
 ## Iterative Refinement
 
 1. **Run eval** — review the report
-2. **Read failure rationales** — each feedback explains WHY it failed
-3. **Fix the SKILL.md** — use rationales to make targeted edits
-4. **Rerun the same levels** — verify improvements
-5. **Compare in MLflow** — track scores across runs
+2. **Tag baseline** — `dse tag <skill> --label v1.0 --run-id <mlflow_run_id>`
+3. **Read failure rationales** — each feedback explains WHY it failed
+4. **Fix the SKILL.md** — use rationales to make targeted edits
+5. **Compare** — `dse compare <skill> --baseline v1.0` to verify improvements
+6. **Tag new version** — `dse tag <skill> --label v2.0 --run-id <new_id>`
+7. **Repeat** — track score trends across versions
 
 Write your `ground_truth.yaml` assertions BEFORE polishing the skill. The assertions define the specification. Then iterate on the SKILL.md until the judges pass.
+
+---
+
+## Phase 5: Version Comparison
+
+Use version comparison to track skill improvement over time.
+
+### Tag a version
+
+After an evaluation, tag the MLflow run with a human-readable label:
+
+```bash
+dse tag <skill_name> --label v1.0 --run-id <mlflow_run_id>
+```
+
+The run ID is printed at the end of every `dse evaluate` output.
+
+### Compare against a tagged baseline
+
+After editing the SKILL.md, evaluate and compare:
+
+```bash
+dse compare <skill_name> --baseline v1.0
+```
+
+This runs the full evaluation suite and then compares per-level scores against the tagged baseline. Present the results:
+
+```
+## Version Comparison: v1.0 → current
+
+Classification: IMPROVED / REGRESSED / UNCHANGED
+Composite: baseline% → current% (delta%)
+
+Per-level deltas:
+- L1 unit: +0.0%
+- L3 static: +8.2%
+- L5 output: +23.8%
+
+Regressions: N (list specific items)
+Improvements: N (list specific items)
+```
+
+### List tagged versions
+
+```bash
+dse versions <skill_name>
+```
+
+### No tagged baseline?
+
+If the user asks to compare but has no tagged baseline, explain:
+
+> No tagged version found. To compare, first run an evaluation and tag it:
+> ```bash
+> dse evaluate <skill> --levels all
+> dse tag <skill> --label v1.0 --run-id <run_id>
+> ```
+> L5 still runs WITH vs WITHOUT comparison (comparing against no skill at all) — this works without any tagged baseline.
+
+### Auto-generate ground truth from a good run
+
+If the user has a successful evaluation run but no `ground_truth.yaml`:
+
+```bash
+# Via MCP tool:
+record_ground_truth(skill_dir="<path>", mlflow_run_id="<id>")
+```
+
+This extracts test cases from the MLflow run artifacts and writes them to `ground_truth.yaml`.
 
 ---
 

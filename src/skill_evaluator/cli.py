@@ -4,7 +4,9 @@ Usage:
     dse auth --profile e2-demo-field-eng --catalog ac_demo --schema skill_test
     dse init /path/to/skill
     dse evaluate /path/to/skill --levels all --mcp-json .mcp.json
-    dse compare /path/to/skill --baseline-run-id abc123
+    dse tag /path/to/skill --label v1.0 --run-id <mlflow_run_id>
+    dse versions /path/to/skill
+    dse compare /path/to/skill --baseline v1.0
     dse optimize /path/to/skill --preset quick --apply
 """
 
@@ -239,6 +241,7 @@ def init(skill_dir: str):
 @click.option("--judge-model", default=None, help="LLM model for judge evaluations")
 @click.option("--suggest-improvements", is_flag=True, help="Generate improvement suggestions")
 @click.option("--compare-baseline", default=None, help="MLflow run ID to compare against")
+@click.option("--baseline-version", default=None, help="Tagged version label to compare against (e.g., 'v1.0')")
 def evaluate(
     skill_dir: str,
     levels: str,
@@ -252,6 +255,7 @@ def evaluate(
     judge_model: str,
     suggest_improvements: bool,
     compare_baseline: str,
+    baseline_version: str,
 ):
     """Run evaluation on a skill directory.
 
@@ -335,6 +339,7 @@ def evaluate(
         judge_model=judge_model,
         suggest_improvements=suggest_improvements,
         compare_baseline_run_id=compare_baseline,
+        baseline_version_label=baseline_version,
     )
 
     result = run_evaluation_suite(suite_config)
@@ -358,6 +363,15 @@ def evaluate(
         for s in result.suggestions[:10]:
             click.echo(f"  - {s}")
 
+    if result.comparison:
+        comp = result.comparison
+        cls_color = {"IMPROVED": "green", "REGRESSED": "red", "UNCHANGED": "yellow"}.get(comp.classification, "white")
+        click.echo(click.style(
+            f"\n  Comparison vs '{comp.baseline_version_label}': {comp.classification} "
+            f"({comp.composite_delta:+.1%})",
+            fg=cls_color,
+        ))
+
     if result.mlflow_run_id:
         click.echo(f"\nMLflow run: {result.mlflow_run_id}")
 
@@ -365,6 +379,217 @@ def evaluate(
     report_path = resolved_dir / "eval" / "report.html"
     if report_path.exists():
         click.echo(f"HTML report: {report_path}")
+
+
+@main.command()
+@click.argument("skill_dir", type=click.Path())
+@click.option("--label", required=True, help="Version label (e.g., 'v1.0', 'production')")
+@click.option("--run-id", required=True, help="MLflow run ID from a previous evaluation")
+def tag(skill_dir: str, label: str, run_id: str):
+    """Tag an evaluation run as a named version.
+
+    SKILL_DIR can be a name (resolved from skills/) or a path.
+    """
+    from .paths import resolve_skill_dir
+    from .skill_discovery import SkillDescriptor, SkillDiscoveryError
+    from .version_tracker import tag_version, compute_content_hash
+
+    resolved = resolve_skill_dir(skill_dir)
+    try:
+        skill = SkillDescriptor.from_directory(resolved)
+    except SkillDiscoveryError as e:
+        click.echo(f"Error: {e}", err=True)
+        sys.exit(1)
+
+    content_hash = compute_content_hash(resolved)
+    result = tag_version(
+        skill_name=skill.name,
+        version_label=label,
+        mlflow_run_id=run_id,
+        content_hash=content_hash,
+    )
+
+    if "error" in result:
+        click.echo(f"Error: {result['error']}", err=True)
+        sys.exit(1)
+
+    click.echo(f"Tagged '{skill.name}' run {run_id} as version '{label}'")
+    click.echo(f"  Content hash: {content_hash}")
+
+
+@main.command()
+@click.argument("skill_dir", type=click.Path())
+def versions(skill_dir: str):
+    """List all tagged versions for a skill.
+
+    SKILL_DIR can be a name (resolved from skills/) or a path.
+    """
+    from .auth import load_config
+    from .paths import resolve_skill_dir
+    from .skill_discovery import SkillDescriptor, SkillDiscoveryError
+    from .version_tracker import list_versions
+
+    resolved = resolve_skill_dir(skill_dir)
+    try:
+        skill = SkillDescriptor.from_directory(resolved)
+    except SkillDiscoveryError as e:
+        click.echo(f"Error: {e}", err=True)
+        sys.exit(1)
+
+    ws_config = load_config()
+    profile = ws_config.profile if ws_config else "DEFAULT"
+    experiment_path = ws_config.experiment_path if ws_config else "/Shared/skill-evals"
+
+    vers = list_versions(
+        skill_name=skill.name,
+        experiment_path=experiment_path,
+        profile=profile,
+    )
+
+    if not vers:
+        click.echo(f"No tagged versions found for '{skill.name}'")
+        click.echo("Tag a version with: dse tag <skill> --label v1.0 --run-id <id>")
+        return
+
+    click.echo(f"Tagged versions for '{skill.name}':\n")
+    for v in vers:
+        score = v.get("composite_score", "N/A")
+        score_str = f"{score:.0%}" if isinstance(score, float) else score
+        click.echo(
+            f"  {v['version_label']:20s} score={score_str:>5s}  "
+            f"run={v['mlflow_run_id'][:12]}  "
+            f"hash={v.get('content_hash', 'N/A')[:8]}"
+        )
+
+
+@main.command()
+@click.argument("skill_dir", type=click.Path())
+@click.option("--baseline", required=True, help="Baseline version label (e.g., 'v1.0')")
+@click.option("--baseline-run-id", default=None, help="Explicit MLflow run ID (overrides --baseline label)")
+@click.option("--levels", default="unit,static,output", help="Comma-separated levels to run")
+@click.option("--mcp-json", type=click.Path(), default=None, help="Path to .mcp.json")
+@click.option("--agent-model", default=None, help="Claude model for agent execution")
+@click.option("--agent-timeout", default=0, type=int, help="Agent timeout in seconds")
+@click.option("--judge-model", default=None, help="LLM model for judge evaluations")
+@click.option("--experiment", default=None, help="MLflow experiment path override")
+def compare(
+    skill_dir: str,
+    baseline: str,
+    baseline_run_id: str,
+    levels: str,
+    mcp_json: str,
+    agent_model: str,
+    agent_timeout: int,
+    judge_model: str,
+    experiment: str,
+):
+    """Evaluate a skill and compare against a tagged baseline version.
+
+    SKILL_DIR can be a name (resolved from skills/) or a path.
+    """
+    from .auth import WorkspaceConfig, load_config, authenticate, AuthError
+    from .mcp_resolver import MCPConfig
+    from .orchestrator import EvaluationSuiteConfig, run_evaluation_suite
+    from .paths import resolve_skill_dir, DEFAULT_MCP_JSON
+    from .skill_discovery import SkillDescriptor, SkillDiscoveryError
+    from .test_instructions import SkillTestInstructions
+
+    resolved_dir = resolve_skill_dir(skill_dir)
+    try:
+        skill = SkillDescriptor.from_directory(resolved_dir)
+    except SkillDiscoveryError as e:
+        click.echo(f"Error: {e}", err=True)
+        sys.exit(1)
+
+    click.echo(f"Skill: {skill.name}")
+    click.echo(f"Comparing against baseline: {baseline}")
+
+    ws_config = load_config()
+    if not ws_config:
+        try:
+            ws_config = authenticate(profile="DEFAULT")
+        except AuthError as e:
+            click.echo(f"Authentication failed:\n{e}", err=True)
+            sys.exit(1)
+
+    if experiment:
+        ws_config.experiment_path = experiment
+
+    mcp_config = None
+    if mcp_json:
+        mcp_config = MCPConfig.from_mcp_json(Path(mcp_json))
+    elif DEFAULT_MCP_JSON.exists():
+        mcp_config = MCPConfig.from_mcp_json(DEFAULT_MCP_JSON)
+    else:
+        mcp_config = MCPConfig.auto_discover(resolved_dir)
+    if mcp_config:
+        mcp_config.resolve_available_tools()
+
+    test_instructions = SkillTestInstructions.from_skill_dir(resolved_dir)
+    level_list = [l.strip() for l in levels.split(",")]
+
+    click.echo(f"Running levels: {', '.join(level_list)}")
+    click.echo()
+
+    suite_config = EvaluationSuiteConfig(
+        workspace=ws_config,
+        skill=skill,
+        test_instructions=test_instructions,
+        mcp_config=mcp_config,
+        levels=level_list,
+        agent_model=agent_model,
+        agent_timeout=agent_timeout,
+        judge_model=judge_model,
+        compare_baseline_run_id=baseline_run_id,
+        baseline_version_label=baseline,
+    )
+
+    result = run_evaluation_suite(suite_config)
+
+    # Print level scores
+    click.echo(f"\n{'='*60}")
+    click.echo(f"RESULTS: {skill.name}")
+    click.echo(f"{'='*60}")
+    for level_name, level_result in result.level_results.items():
+        status = "PASS" if level_result.passed else "FAIL"
+        color = "green" if level_result.passed else "red"
+        click.echo(
+            click.style(f"  L{_level_num(level_name)}: {level_name:15s} {level_result.score:.0%} [{status}]", fg=color)
+        )
+
+    click.echo(f"  {'─'*40}")
+    composite_color = "green" if result.composite_score >= 0.8 else "yellow" if result.composite_score >= 0.5 else "red"
+    click.echo(click.style(f"  Composite:        {result.composite_score:.0%}", fg=composite_color, bold=True))
+
+    # Print comparison results
+    if result.comparison:
+        comp = result.comparison
+        click.echo(f"\n{'='*60}")
+        cls_color = {"IMPROVED": "green", "REGRESSED": "red", "UNCHANGED": "yellow"}.get(comp.classification, "white")
+        click.echo(click.style(f"COMPARISON vs '{comp.baseline_version_label}': {comp.classification}", fg=cls_color, bold=True))
+        click.echo(f"  Composite: {comp.baseline_composite:.0%} → {comp.current_composite:.0%} ({comp.composite_delta:+.1%})")
+        click.echo()
+
+        if comp.per_level_deltas:
+            click.echo("  Per-level deltas:")
+            for level_name, delta in comp.per_level_deltas.items():
+                delta_color = "green" if delta > 0.05 else "red" if delta < -0.05 else "white"
+                click.echo(click.style(f"    {level_name:15s} {delta:+.1%}", fg=delta_color))
+
+        if comp.regressions:
+            click.echo(click.style(f"\n  Regressions ({len(comp.regressions)}):", fg="red"))
+            for reg in comp.regressions[:10]:
+                click.echo(f"    - {reg.get('detail', reg.get('metric', ''))}")
+
+        if comp.improvements:
+            click.echo(click.style(f"\n  Improvements ({len(comp.improvements)}):", fg="green"))
+            for imp in comp.improvements[:10]:
+                click.echo(f"    + {imp.get('detail', imp.get('metric', ''))}")
+    else:
+        click.echo(f"\n  No tagged baseline found for '{baseline}' — L5 WITH/WITHOUT used instead")
+
+    if result.mlflow_run_id:
+        click.echo(f"\nMLflow run: {result.mlflow_run_id}")
 
 
 @main.command()

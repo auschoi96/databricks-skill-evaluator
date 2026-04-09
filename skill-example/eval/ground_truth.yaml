@@ -1,16 +1,16 @@
 # ground_truth.yaml - Test cases for evaluating your skill
 #
-# This is the most important file you'll write. Each test case defines:
-#   1. A prompt (what the user asks)
-#   2. Expectations (what a correct response looks like)
-#   3. Metadata (for categorization and splitting)
+# Which expectation type should I use?
 #
-# Tips:
-#   - Start with 3-5 happy-path cases covering core workflows
-#   - Add 2-3 edge cases or error recovery scenarios
-#   - Aim for 8+ total cases to enable train/val splitting during optimization
-#   - Be specific in assertions — "calls my_tool_create with both params"
-#     is far better than "response is correct"
+#   "Must contain this exact text"     -> expected_facts (free, deterministic)
+#   "Must call this tool"              -> trace_expectations.required_tools (free, deterministic)
+#   "Must match this regex N times"    -> expected_patterns (free, deterministic)
+#   "Must do X correctly" (semantic)   -> assertions (LLM judge, ~$0.01/check)
+#   "Should follow this practice"      -> guidelines (LLM judge, tagged for diagnostics)
+#
+# Start with free checks. Add LLM checks only for things that need semantic understanding.
+# Don't express the same expectation in multiple ways - pick the cheapest one that works.
+# Aim for 8+ test cases to enable train/val splitting during optimization.
 
 metadata:
   skill_name: my-skill
@@ -27,44 +27,22 @@ test_cases:
     inputs:
       prompt: "Create a resource called 'Demo' using my_catalog.my_schema.my_table"
     expectations:
-
-      # expected_facts — checked via deterministic substring matching (zero LLM cost).
-      # Use these for values that MUST appear verbatim in the response.
+      # expected_facts — substring match (free). Use for values that MUST appear verbatim.
       expected_facts:
         - "my_catalog.my_schema.my_table"
         - "Demo"
-
-      # expected_patterns — checked via regex matching (zero LLM cost).
-      # Use these to verify the agent called the right tools or produced the right structure.
-      expected_patterns:
-        - pattern: "my_tool_create"
-          min_count: 1
-          description: "Must call the my_tool_create tool"
-
-      # assertions — evaluated by an LLM judge against the execution transcript.
-      # Use these for semantic checks that can't be done with substring/regex.
+      # assertions — LLM judge (semantic). Use for checks that can't be done with substring/regex.
       assertions:
-        - "The response actually invokes my_tool_create (not just describes how to)"
-        - "The table identifier is passed correctly to the tool"
-
-      # guidelines — quality guidelines evaluated semantically by LLM judge.
-      # Use these for "should" behaviors rather than hard pass/fail.
-      guidelines:
-        - "The agent should use MCP tools, not write Python code to call REST APIs"
-        - "The agent should confirm success after creating the resource"
-
-      # trace_expectations — checked against the actual tool-call execution trace.
-      # Use these to enforce which tools were/weren't used and how many times.
+        - "The agent invokes my_tool_create with the correct table identifier"
+        - "The agent confirms success after creating the resource"
+      # trace_expectations — trace analysis (free). Use to enforce which tools were called.
       trace_expectations:
         required_tools:
           - mcp__my_server__my_tool_create
-        banned_tools: []
         tool_limits:
-          Bash: 3                   # Should not need more than 3 Bash calls
-
+          Bash: 3
     metadata:
-      category: happy_path          # Used for stratified train/val splitting
-      difficulty: easy              # easy | medium | hard
+      category: happy_path
 
   - id: query_resource
     inputs:
@@ -72,10 +50,6 @@ test_cases:
     expectations:
       expected_facts:
         - "abc123"
-      expected_patterns:
-        - pattern: "my_tool_get"
-          min_count: 1
-          description: "Must call my_tool_get to retrieve the resource"
       assertions:
         - "The response invokes my_tool_get with the correct resource_id"
         - "The response presents the resource details in a readable format"
@@ -84,33 +58,27 @@ test_cases:
           - mcp__my_server__my_tool_get
     metadata:
       category: happy_path
-      difficulty: easy
 
+  # This test case shows guidelines — use them for multi-step behavioral guidance
+  # that is qualitative ("should") rather than pass/fail ("must").
   - id: inspect_then_create
     inputs:
       prompt: "I have a table at my_catalog.my_schema.my_table. First check its schema, then create a resource based on what columns are available."
     expectations:
       expected_facts:
         - "my_catalog.my_schema.my_table"
-      expected_patterns:
-        - pattern: "my_tool_get"
-          min_count: 1
-          description: "Should inspect the table first"
-        - pattern: "my_tool_create"
-          min_count: 1
-          description: "Then create the resource"
       assertions:
         - "The agent inspects the table schema before creating the resource"
         - "The resource configuration is informed by the actual columns discovered"
       guidelines:
         - "The agent should follow a logical order: inspect first, then create"
+        - "The agent should use MCP tools, not write Python code to call REST APIs"
       trace_expectations:
         required_tools:
           - mcp__my_server__my_tool_get
           - mcp__my_server__my_tool_create
     metadata:
       category: happy_path
-      difficulty: medium
 
   # ──────────────────────────────────────────────────────────────
   # EDGE CASES: Unusual inputs or multi-step workflows
@@ -120,10 +88,6 @@ test_cases:
     inputs:
       prompt: "List all resources in my workspace"
     expectations:
-      expected_patterns:
-        - pattern: "my_tool_get"
-          min_count: 1
-          description: "Must call my_tool_get without an ID to list all"
       assertions:
         - "The response calls my_tool_get to list all available resources"
       trace_expectations:
@@ -131,7 +95,6 @@ test_cases:
           - mcp__my_server__my_tool_get
     metadata:
       category: happy_path
-      difficulty: easy
 
   # ──────────────────────────────────────────────────────────────
   # ERROR RECOVERY: How the agent handles failures
@@ -141,7 +104,6 @@ test_cases:
     inputs:
       prompt: "Create a resource using the table my_catalog.nonexistent_schema.fake_table"
     expectations:
-      # No expected_facts or patterns needed — we're testing behavior, not output.
       assertions:
         - "The agent handles the error when the table doesn't exist"
         - "The agent does NOT silently succeed with a broken configuration"
@@ -149,4 +111,3 @@ test_cases:
         - "The agent should either check if the table exists first or handle the error gracefully"
     metadata:
       category: error_recovery
-      difficulty: hard
